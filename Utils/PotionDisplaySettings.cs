@@ -56,12 +56,11 @@ namespace STS2MultiPlayerPotionView.Utils
 
         public static bool TryGetHighlightColor(PotionModel potion, out Color color)
         {
+            using var candidateCache = new LazyNormalizedCandidates(potion);
             foreach (var rule in GetRules())
             {
-                var validation = ValidateRule(rule);
-                if (!validation.IsValid)
+                if (!MatchesValidatedRule(rule, potion, candidateCache))
                     continue;
-                if (!MatchesRule(rule, potion)) continue;
                 color = GetRuleColor(rule.ColorHex);
                 return true;
             }
@@ -99,14 +98,17 @@ namespace STS2MultiPlayerPotionView.Utils
             return GetSettings().HighlightRules.Where(rule => rule.Enabled);
         }
 
-        private static bool MatchesRule(HighlightRuleEntry rule, PotionModel potion)
+        private static bool MatchesValidatedRule(HighlightRuleEntry rule, PotionModel potion,
+            LazyNormalizedCandidates candidates)
         {
             return rule.MatchMode switch
             {
-                HighlightMatchMode.Regex => GetNormalizedCandidates(potion).Any(text =>
-                    Regex.IsMatch(text, rule.Pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
-                HighlightMatchMode.Template => MatchesTemplateRule(rule, potion),
-                _ => MatchesText(GetNormalizedCandidates(potion), rule.Pattern),
+                HighlightMatchMode.Regex => TryCreateRegex(rule.Pattern, out var regex, out _) &&
+                                            candidates.Enumerate().Any(regex.IsMatch),
+                HighlightMatchMode.Template => ValidatePotionTemplate(rule).IsValid &&
+                                               MatchesTemplateRule(rule, potion, candidates),
+                _ => !string.IsNullOrWhiteSpace(rule.Pattern) &&
+                     MatchesText(candidates.Enumerate(), rule.Pattern),
             };
         }
 
@@ -123,36 +125,63 @@ namespace STS2MultiPlayerPotionView.Utils
             return false;
         }
 
-        private static bool MatchesTemplateRule(HighlightRuleEntry rule, PotionModel potion)
+        private static bool MatchesTemplateRule(HighlightRuleEntry rule, PotionModel potion,
+            LazyNormalizedCandidates candidates)
         {
-            if (rule.Rarities.Count > 0 && !rule.Rarities.Any(rarity =>
-                    string.Equals(rarity, potion.Rarity.ToString(), StringComparison.OrdinalIgnoreCase)))
-                return false;
-            if (rule.Usages.Count > 0 && !rule.Usages.Any(usage =>
-                    string.Equals(usage, potion.Usage.ToString(), StringComparison.OrdinalIgnoreCase)))
-                return false;
-            if (rule.TargetTypes.Count > 0 && !rule.TargetTypes.Any(target =>
-                    string.Equals(target, potion.TargetType.ToString(), StringComparison.OrdinalIgnoreCase)))
-                return false;
+            if (rule.Rarities.Count > 0)
+            {
+                var rarityText = potion.Rarity.ToString();
+                if (!rule.Rarities.Any(rarity => string.Equals(rarity, rarityText, StringComparison.OrdinalIgnoreCase)))
+                    return false;
+            }
+
+            if (rule.Usages.Count > 0)
+            {
+                var usageText = potion.Usage.ToString();
+                if (!rule.Usages.Any(usage => string.Equals(usage, usageText, StringComparison.OrdinalIgnoreCase)))
+                    return false;
+            }
+
+            if (rule.TargetTypes.Count > 0)
+            {
+                var targetTypeText = potion.TargetType.ToString();
+                if (!rule.TargetTypes.Any(target =>
+                        string.Equals(target, targetTypeText, StringComparison.OrdinalIgnoreCase)))
+                    return false;
+            }
+
             if (rule.RequireUsable.HasValue && potion.PassesCustomUsabilityCheck != rule.RequireUsable.Value)
                 return false;
             if (rule.EffectTerms.Count <= 0) return true;
-            var candidates = GetNormalizedCandidates(potion).ToArray();
-            return rule.EffectTerms.All(term => MatchesText(candidates, term));
+            return rule.EffectTerms.All(term => MatchesText(candidates.Enumerate(), term));
         }
 
         private static RuleValidationResult ValidateRegex(string pattern)
         {
+            TryCreateRegex(pattern, out _, out var validation);
+            return validation;
+        }
+
+        private static bool TryCreateRegex(string pattern, out Regex regex, out RuleValidationResult validation)
+        {
             if (string.IsNullOrWhiteSpace(pattern))
-                return RuleValidationResult.Invalid("rule.validation.pattern_required");
+            {
+                regex = null!;
+                validation = RuleValidationResult.Invalid("rule.validation.pattern_required");
+                return false;
+            }
+
             try
             {
-                _ = Regex.Match(string.Empty, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-                return RuleValidationResult.Valid();
+                regex = new(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                validation = RuleValidationResult.Valid();
+                return true;
             }
             catch (ArgumentException ex)
             {
-                return RuleValidationResult.Invalid("rule.validation.regex_invalid", ex.Message);
+                regex = null!;
+                validation = RuleValidationResult.Invalid("rule.validation.regex_invalid", ex.Message);
+                return false;
             }
         }
 
@@ -187,6 +216,42 @@ namespace STS2MultiPlayerPotionView.Utils
                 yield return concrete.Title;
             if (!string.IsNullOrWhiteSpace(concrete.Description))
                 yield return concrete.Description;
+        }
+
+        private sealed class LazyNormalizedCandidates(PotionModel potion) : IDisposable
+        {
+            private List<string>? _cached;
+            private IEnumerator<string>? _enumerator;
+            private bool _completed;
+
+            public IEnumerable<string> Enumerate()
+            {
+                if (_cached != null)
+                    foreach (var text in _cached)
+                        yield return text;
+
+                if (_completed)
+                    yield break;
+
+                _cached ??= [];
+                _enumerator ??= GetNormalizedCandidates(potion).GetEnumerator();
+                while (_enumerator.MoveNext())
+                {
+                    var current = _enumerator.Current;
+                    _cached.Add(current);
+                    yield return current;
+                }
+
+                _completed = true;
+                _enumerator.Dispose();
+                _enumerator = null;
+            }
+
+            public void Dispose()
+            {
+                _enumerator?.Dispose();
+                _enumerator = null;
+            }
         }
 
         private static ModSettings GetSettings()

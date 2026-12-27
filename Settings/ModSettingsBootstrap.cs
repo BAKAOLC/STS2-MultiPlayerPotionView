@@ -117,15 +117,17 @@ namespace STS2MultiPlayerPotionView.Settings
 
         private static ModSettingsText GetRuleLabel(HighlightRuleEntry item)
         {
-            return ModSettingsText.Literal(item.MatchMode switch
+            if (item.MatchMode == HighlightMatchMode.Template)
             {
-                HighlightMatchMode.Template => string.IsNullOrWhiteSpace(GetTemplateSummary(item))
+                var summary = GetTemplateSummary(item);
+                return ModSettingsText.Literal(string.IsNullOrWhiteSpace(summary)
                     ? ModSettingsLocalization.Get("rules.emptyItem", "(empty rule)")
-                    : GetTemplateSummary(item),
-                _ => string.IsNullOrWhiteSpace(item.Pattern)
-                    ? ModSettingsLocalization.Get("rules.emptyItem", "(empty rule)")
-                    : item.Pattern,
-            });
+                    : summary);
+            }
+
+            return ModSettingsText.Literal(string.IsNullOrWhiteSpace(item.Pattern)
+                ? ModSettingsLocalization.Get("rules.emptyItem", "(empty rule)")
+                : item.Pattern);
         }
 
         private static ModSettingsText GetRuleDescription(HighlightRuleEntry item)
