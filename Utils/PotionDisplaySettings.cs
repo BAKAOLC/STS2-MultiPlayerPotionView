@@ -106,9 +106,21 @@ namespace STS2MultiPlayerPotionView.Utils
                 HighlightMatchMode.Regex => GetNormalizedCandidates(potion).Any(text =>
                     Regex.IsMatch(text, rule.Pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)),
                 HighlightMatchMode.Template => MatchesTemplateRule(rule, potion),
-                _ => GetNormalizedCandidates(potion).Any(text =>
-                    text.Contains(NormalizeForMatch(rule.Pattern), StringComparison.OrdinalIgnoreCase)),
+                _ => MatchesText(GetNormalizedCandidates(potion), rule.Pattern),
             };
+        }
+
+        private static bool MatchesText(IEnumerable<string> candidates, string term)
+        {
+            string? normalizedTerm = null;
+            foreach (var text in candidates)
+            {
+                normalizedTerm ??= NormalizeForMatch(term);
+                if (text.Contains(normalizedTerm, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
         }
 
         private static bool MatchesTemplateRule(HighlightRuleEntry rule, PotionModel potion)
@@ -126,9 +138,7 @@ namespace STS2MultiPlayerPotionView.Utils
                 return false;
             if (rule.EffectTerms.Count <= 0) return true;
             var candidates = GetNormalizedCandidates(potion).ToArray();
-            return rule.EffectTerms.All(term =>
-                candidates.Any(text =>
-                    text.Contains(NormalizeForMatch(term), StringComparison.OrdinalIgnoreCase)));
+            return rule.EffectTerms.All(term => MatchesText(candidates, term));
         }
 
         private static RuleValidationResult ValidateRegex(string pattern)
